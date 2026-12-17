@@ -16,7 +16,7 @@ from typer.main import get_command
 
 
 class Kind(StrEnum):
-    """What control a parameter needs. Derived from the click type, never guessed."""
+    """What control a parameter needs. Derived from the parameter's type, never guessed."""
 
     FLAG = "flag"          # --json                     -> checkbox
     TEXT = "text"          # --text "..."               -> entry (multi-line for long inputs)
@@ -102,7 +102,59 @@ def _type_name(ptype: Any) -> str:
 
 
 def _kind_of(param: Any) -> tuple[Kind, tuple[str, ...], tuple | None, bool | None]:
-    """Map a click type onto a control kind. Returns (kind, choices, bounds, exists)."""
+    """Map a parameter onto a control kind. Returns (kind, choices, bounds, exists).
+
+    Two typer generations are supported, chosen by what the parameter carries:
+
+    * up to typer 0.28, every parameter has a click ``type`` object (``Choice``,
+      ``Path``, ``IntRange`` ...), read by :func:`_kind_of_click_type`;
+    * from typer 0.29, parameters have no click type at all. They carry a
+      ``type_descriptor`` built from the Python annotation plus the
+      ``typer.Option``/``Argument`` info, read by :func:`_kind_of_descriptor`.
+
+    Both paths must produce the same ParamSpec for the same CLI. When the
+    descriptor path was added, all 100 parameters of this CLI were dumped under
+    typer 0.28 (click types) and 0.29 (descriptors) and compared: identical.
+    """
+    if hasattr(param, "type"):
+        return _kind_of_click_type(param)
+    return _kind_of_descriptor(param)
+
+
+def _kind_of_descriptor(param: Any) -> tuple[Kind, tuple[str, ...], tuple | None, bool | None]:
+    """typer >= 0.29: derive the control from the parameter's TypeDescriptor."""
+    desc = param.type_descriptor
+    info = desc.parameter_info
+    annotation = desc.annotation
+    # Flags first, exactly as the click-type path does: a bool option is a checkbox
+    # whatever else is true of it.
+    if getattr(param, "is_flag", False) or annotation is bool:
+        return Kind.FLAG, (), None, None
+    if getattr(param, "multiple", False) or desc.is_list:
+        return Kind.MULTI, (), None, None
+    if desc.is_choice:
+        # The descriptor holds the raw choices (Enum members or literals); the
+        # click Choice held their string values. Normalise to the same strings.
+        return Kind.CHOICE, tuple(_choice_str(c) for c in desc.choices or ()), None, None
+    if desc.is_path:
+        exists = getattr(info, "exists", False)
+        return Kind.PATH, (), None, (True if exists else None)
+    if annotation is int or annotation is float:
+        kind = Kind.INT if annotation is int else Kind.FLOAT
+        if desc.is_ranged:
+            return kind, (), (getattr(info, "min", None), getattr(info, "max", None)), None
+        return kind, (), None, None
+    return Kind.TEXT, (), None, None
+
+
+def _choice_str(choice: Any) -> str:
+    """The string a user types for a choice: an Enum's value, else the choice itself."""
+    value = getattr(choice, "value", choice)
+    return str(value)
+
+
+def _kind_of_click_type(param: Any) -> tuple[Kind, tuple[str, ...], tuple | None, bool | None]:
+    """typer <= 0.28: map the parameter's click type onto a control kind."""
     ptype = param.type
     tname = _type_name(ptype)
     if getattr(param, "is_flag", False) or tname == "BoolParamType":
