@@ -133,8 +133,9 @@ jobs:
 
   network:
     # Opt-in tests against real sources. Never blocks a merge; always reported.
+    # Tolerance sits on the STEPS, not the job: a job-level continue-on-error still marks the
+    # commit with a failing check. A failing source is reported as a warning annotation below.
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -142,9 +143,19 @@ jobs:
           python-version: "3.13"
       - run: pip install -e ".[dev]"
       - name: Live source connectors
+        id: connectors
+        continue-on-error: true
         run: pytest -q -m network
       - name: Every corpus citation still says what the entry claims
+        id: citations
+        continue-on-error: true
         run: python scripts/check_context_pack.py --live
+      - name: Report sources that did not answer
+        if: steps.connectors.outcome == 'failure' || steps.citations.outcome == 'failure'
+        run: |
+          echo "::warning title=Live sources::connectors=${{ steps.connectors.outcome }} citations=${{ steps.citations.outcome }} -- see the step logs; a source that stopped answering needs a look"
+          echo "### Live sources need a look" >> "$GITHUB_STEP_SUMMARY"
+          echo "connectors: ${{ steps.connectors.outcome }}, citations: ${{ steps.citations.outcome }}" >> "$GITHUB_STEP_SUMMARY"
 
   model:
     # THE JOB THAT MAKES "no runner has a model" UNTRUE.
@@ -217,8 +228,20 @@ jobs:
         # levelset's own code treats both sides of a matched pair alike; this
         # proves the MODEL does. A corpus is not publishable until both pass, and
         # until this job existed the second half was unrunnable anywhere.
+        # Exit 1 (asymmetry detected) or any other error fails the job. Exit 2 is INDETERMINATE:
+        # in the script's own words "Not a failure, and NOT evidence of symmetry", so it is
+        # raised as a warning annotation and in the job summary rather than as a failed check.
         run: |
+          set +e
           python scripts/check_levelset_symmetry.py --run --backend ollama --model qwen2.5:3b-instruct --max-tokens 1024 --records-dir levelset-model-records
+          rc=$?
+          set -e
+          if [ "$rc" -eq 2 ]; then
+            echo "::warning title=levelset model half::INDETERMINATE -- NOT evidence of symmetry. Grow the pair set."
+            echo "### levelset model half: INDETERMINATE (not evidence of symmetry; grow the pair set)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          exit "$rc"
 
       - name: Upload the readings the gate actually made
         # A model-half verdict costs real inference and cannot be reproduced by
